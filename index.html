@@ -47,7 +47,7 @@
   var msg = document.getElementById("msg"), b = document.getElementById("b"), c = document.getElementById("c");
   var datos = null;
   function bajar() {
-    if (!datos) datos = fetch("web.bin?v=20261221145053").then(function (r) { if (!r.ok) throw new Error("red"); return r.arrayBuffer(); })
+    if (!datos) datos = fetch("web.bin?v=20261221145833").then(function (r) { if (!r.ok) throw new Error("red"); return r.arrayBuffer(); })
       .catch(function () { datos = null; throw new Error("red"); });
     return datos;
   }
@@ -56,22 +56,36 @@
       return crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: sal, iterations: ITER }, k, 512);
     });
   }
-  function abrir(buf, bits) {
-    var iv = buf.slice(16, 32), mac = buf.slice(32, 64), cif = buf.slice(64);
+  function abrir(buf, bits) { return abrirTrozo(buf.slice(16), bits); }
+  function abrirTrozo(buf, bits) {
+    var iv = buf.slice(0, 16), mac = buf.slice(16, 48), cif = buf.slice(48);
     var firmado = new Uint8Array(16 + cif.byteLength); firmado.set(new Uint8Array(iv), 0); firmado.set(new Uint8Array(cif), 16);
     return crypto.subtle.importKey("raw", bits.slice(32), { name: "HMAC", hash: "SHA-256" }, false, ["verify"])
       .then(function (k) { return crypto.subtle.verify("HMAC", k, mac, firmado); })
       .then(function (ok) { if (!ok) throw new Error("clave"); return crypto.subtle.importKey("raw", bits.slice(0, 32), "AES-CBC", false, ["decrypt"]); })
       .then(function (k) { return crypto.subtle.decrypt({ name: "AES-CBC", iv: iv }, k, cif); });
   }
-  function mostrar(claro) {
+  function mostrar(claro, bits) {
     var n = new DataView(claro).getUint32(0, true), txt = new TextDecoder();
     var lista = JSON.parse(txt.decode(new Uint8Array(claro, 4, n))), f = {}, urls = {};
+    var videos = {}, listos = {};
     lista.forEach(function (x) {
+      if (x.u) { videos[x.p] = x.u; return; }
       var trozo = new Uint8Array(claro, 4 + n + x.o, x.l);
       if (x.t.indexOf("image/") === 0) urls[x.p] = URL.createObjectURL(new Blob([trozo], { type: x.t }));
       else f[x.p] = txt.decode(trozo);
     });
+    // cada video se baja y se descifra solo cuando se abre su ficha
+    window.RUKKA_VIDEO = function (p) {
+      if (!videos[p]) return Promise.reject(new Error("no hay video"));
+      if (!listos[p]) {
+        listos[p] = fetch(videos[p]).then(function (r) { if (!r.ok) throw new Error("red"); return r.arrayBuffer(); })
+          .then(function (buf) { return abrirTrozo(buf, bits); })
+          .then(function (v) { return URL.createObjectURL(new Blob([v], { type: "video/mp4" })); });
+        listos[p].catch(function () { delete listos[p]; });
+      }
+      return listos[p];
+    };
     function rutas(s) { return s.replace(/assets\/[\w\-.]+/g, function (p) { return urls[p] || p; }); }
     var html = rutas(f["index.html"])
       .replace(/<link rel="stylesheet" href="styles\.css">/, function () { return "<style>" + rutas(f["styles.css"]) + "</style>"; })
@@ -92,14 +106,14 @@
       return derivar(c.value.trim(), buf.slice(0, 16)).then(function (bits) {
         return abrir(buf, bits).then(function (claro) {
           try { sessionStorage.setItem(K, hex(bits)); } catch (e) {}
-          mostrar(claro);
+          mostrar(claro, bits);
         });
       });
     }).catch(error);
   });
   // Si ya se ha entrado en esta pestaña, no vuelve a pedirla.
   var g = guardada();
-  if (g) bajar().then(function (buf) { return abrir(buf, deHex(g)); }).then(mostrar).catch(function () { try { sessionStorage.removeItem(K); } catch (e) {} });
+  if (g) bajar().then(function (buf) { var bits = deHex(g); return abrir(buf, bits).then(function (claro) { mostrar(claro, bits); }); }).catch(function () { try { sessionStorage.removeItem(K); } catch (e) {} });
   else bajar().catch(function () {});
 })();
 </script>
